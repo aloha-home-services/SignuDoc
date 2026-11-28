@@ -59,6 +59,21 @@ export function normalizeEmailDomain(value: string): string | null {
   return DOMAIN_PATTERN.test(domain) ? domain : null;
 }
 
+/**
+ * AHS fork: one person's full address ("pat@gmail.com") can be allowed
+ * without opening their whole public mail domain. Returns null otherwise.
+ */
+export function normalizeAllowedEmail(value: string): string | null {
+  const address = value.trim().toLowerCase();
+  const at = address.lastIndexOf("@");
+
+  if (at <= 0 || /\s/.test(address)) {
+    return null;
+  }
+
+  return DOMAIN_PATTERN.test(address.slice(at + 1)) ? address : null;
+}
+
 export function getEmailDomain(email: string): string | null {
   const separatorIndex = email.lastIndexOf("@");
 
@@ -89,6 +104,13 @@ export function parseEmailDomainList(value: string | readonly string[]): {
   const invalid: string[] = [];
 
   for (const entry of entries) {
+    const address = normalizeAllowedEmail(entry);
+
+    if (address) {
+      domains.add(address);
+      continue;
+    }
+
     const domain = normalizeEmailDomain(entry);
 
     if (domain) {
@@ -117,11 +139,12 @@ export function describeSignupPolicy(policy: SignupPolicy): string {
     return "Anyone can create an account.";
   }
 
-  if (
-    policy.signupMode === "domains" &&
-    policy.allowedEmailDomains.length > 0
-  ) {
-    return `Accounts can be created with an email address at ${formatDomainList(policy.allowedEmailDomains)}.`;
+  const publicDomains = policy.allowedEmailDomains.filter(
+    (entry) => !entry.includes("@"),
+  );
+
+  if (policy.signupMode === "domains" && publicDomains.length > 0) {
+    return `Accounts can be created with an email address at ${formatDomainList(publicDomains)}.`;
   }
 
   return "New accounts are not being accepted.";
@@ -146,6 +169,10 @@ export function evaluateSignup(
   }
 
   if (policy.signupMode === "domains") {
+    if (policy.allowedEmailDomains.includes(email.trim().toLowerCase())) {
+      return { allowed: true };
+    }
+
     const domain = getEmailDomain(email);
 
     if (domain && policy.allowedEmailDomains.includes(domain)) {

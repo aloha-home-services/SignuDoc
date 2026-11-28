@@ -121,3 +121,15 @@ test("the rule is described in one sentence", () => {
     "New accounts are not being accepted.",
   );
 });
+
+test("AHS fork: a single allowed address lets that person in without opening its domain", () => {
+  const { domains, invalid } = parseEmailDomainList("acme.com, Pat@Gmail.com");
+  assert.deepEqual(domains, ["acme.com", "pat@gmail.com"]);
+  assert.deepEqual(invalid, []);
+
+  const policy = { allowedEmailDomains: domains, signupMode: "domains" } as const;
+  assert.equal(evaluateSignup("pat@gmail.com", policy).allowed, true);
+  assert.equal(evaluateSignup("other@gmail.com", policy).allowed, false);
+  assert.equal(evaluateSignup("sam@acme.com", policy).allowed, true);
+  assert.doesNotMatch(describeSignupPolicy(policy), /pat@gmail\.com/);
+});
