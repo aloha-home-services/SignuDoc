@@ -56,9 +56,9 @@ function buildLogoHeader(branding: Branding, env: EnvSource): string {
   const source = new URL(branding.logoUrl, appUrl).toString();
 
   return [
-    '<p style="margin:0 0 24px;text-align:center;">',
+    '<p style="margin:0 0 24px;">',
     `<img src="${escapeHtml(source)}" alt="${escapeHtml(branding.productName)}" height="64" `,
-    'style="display:block;margin:0 auto;height:64px;width:auto;max-width:240px;border:0;" />',
+    'style="display:block;margin:0 0 0 16px;height:64px;width:auto;max-width:240px;border:0;" />',
     "</p>",
   ].join("");
 }

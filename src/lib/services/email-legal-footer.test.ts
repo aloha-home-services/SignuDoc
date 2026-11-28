@@ -141,7 +141,7 @@ test("an install with a logo puts it at the top of the HTML part only", () => {
 
   assert.ok(
     result.htmlBody.startsWith(
-      '<p style="margin:0 0 24px;text-align:center;"><img src="https://sign.acme.com/api/brand/logo?v=0123456789abcdef" alt="Acme &quot;Signing&quot; &amp; Co"',
+      '<p style="margin:0 0 24px;"><img src="https://sign.acme.com/api/brand/logo?v=0123456789abcdef" alt="Acme &quot;Signing&quot; &amp; Co"',
     ),
   );
   assert.ok(result.htmlBody.includes("<p>Hello</p>"));
