@@ -75,8 +75,8 @@ export function BrandLogo({
     <img
       alt=""
       className={cn(
-        "block h-11 w-auto object-contain object-left sm:h-14",
-        compact ? "max-w-12" : "max-w-[50vw] sm:max-w-56",
+        "block h-14 w-auto object-contain object-left sm:h-20",
+        compact ? "max-w-14" : "max-w-[55vw] sm:max-w-64",
         className,
       )}
       decoding="async"
