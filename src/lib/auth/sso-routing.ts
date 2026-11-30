@@ -11,8 +11,11 @@
 export const SSO_PROVIDER_ID = "sso";
 
 export type SsoRoute = {
-  /** Lowercased email domains this provider signs in. Empty means any. */
-  domains: string[];
+  /**
+   * Lowercased email domains this provider signs in. Null means any, which
+   * only the sole provider of an install without SSO_TENANTS gets.
+   */
+  domains: string[] | null;
   providerId: string;
 };
 
@@ -43,10 +46,13 @@ export function emailDomain(email: unknown): string | null {
 /**
  * Whether a provider may sign in this address. A provider with a domain
  * list only vouches for its own domains: one tenant's user must not get in
- * as an address in another tenant's domain.
+ * as an address in another tenant's domain. An empty list signs in nobody.
  */
-export function ssoRouteAllowsEmail(domains: string[], email: unknown) {
-  if (domains.length === 0) {
+export function ssoRouteAllowsEmail(
+  domains: string[] | null,
+  email: unknown,
+): boolean {
+  if (domains === null) {
     return true;
   }
 
@@ -63,7 +69,7 @@ export function pickSsoRoute(
   routes: SsoRoute[],
   email: string | undefined,
 ): SsoRouteChoice {
-  if (!routes.some((route) => route.domains.length > 0)) {
+  if (!ssoNeedsEmail(routes)) {
     return { providerId: SSO_PROVIDER_ID };
   }
 
@@ -73,21 +79,12 @@ export function pickSsoRoute(
     return { problem: "no_email" };
   }
 
-  const match = routes.find((route) => route.domains.includes(domain));
+  const match = routes.find((route) => route.domains?.includes(domain));
 
-  if (match) {
-    return { providerId: match.providerId };
-  }
-
-  // A main provider without its own domain list takes everyone else.
-  const main = routes.find((route) => route.providerId === SSO_PROVIDER_ID);
-
-  return main && main.domains.length === 0
-    ? { providerId: SSO_PROVIDER_ID }
-    : { problem: "no_provider" };
+  return match ? { providerId: match.providerId } : { problem: "no_provider" };
 }
 
 /** Whether the sign-in button needs an address to pick a provider. */
 export function ssoNeedsEmail(routes: SsoRoute[]): boolean {
-  return routes.some((route) => route.domains.length > 0);
+  return routes.some((route) => route.domains !== null);
 }

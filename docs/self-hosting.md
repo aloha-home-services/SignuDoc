@@ -222,6 +222,17 @@ How it behaves:
 - **API keys** keep working after their administrator is removed at the provider, because that does not change their role here. When an administrator leaves, take the role away under People, which revokes their keys, or revoke the keys under API keys. See [Keys](api.md#keys).
 - A missing or broken setting (one of the three left out, an issuer that is not `https://`) turns single sign-on off and leaves a warning in the function logs, so password sign-in keeps working.
 
+#### Several Microsoft Entra tenants
+
+One multitenant Entra app registration (one client id and secret) can serve several tenants. `SSO_ISSUER` is the main tenant. Set the app registration to "Accounts in any organizational directory", have an administrator in each other tenant consent to it, and set:
+
+- `SSO_DOMAINS`: the main tenant's email domains, comma-separated, such as `acme.com,acme.co.uk`.
+- `SSO_TENANTS`: the other tenants, as `id=domain1,domain2=https://login.microsoftonline.com/<tenant id>/v2.0` entries separated by `;`. The id is lowercase letters and digits.
+
+Register one more redirect URI per extra tenant: `https://<your site>/api/auth/callback/sso-<id>`, next to `https://<your site>/api/auth/callback/sso` for the main one.
+
+The button still says "Continue with …". The domain of the email typed on the sign-in page picks the tenant. Each tenant only signs in addresses in its own domains, so one tenant's user can't sign in as an address in another tenant's domain. Settings fail closed: with `SSO_TENANTS` set, the main tenant signs in only the domains in `SSO_DOMAINS` and never a domain an extra tenant lists. An `SSO_DOMAINS` that isn't a list of domains signs in nobody through the main tenant. A broken `SSO_TENANTS` entry (bad id, bad domain, an issuer that isn't a tenant's `v2.0` URL) is left out. Each of these leaves a warning in the function logs.
+
 SAML is not supported. Okta, Entra ID and Google all offer OIDC for the same application.
 
 ## Your responsibilities

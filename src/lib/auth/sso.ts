@@ -155,9 +155,10 @@ export function readSsoConfig(env: EnvSource = process.env): SsoConfig | null {
     return null;
   }
 
+  const tenants = readTenants(readEnv(env, "SSO_TENANTS"));
   const main: SsoProvider = {
     discoveryUrl: `${issuer}/.well-known/openid-configuration`,
-    domains: readDomains(readEnv(env, "SSO_DOMAINS") ?? "", "SSO_DOMAINS"),
+    domains: readMainDomains(readEnv(env, "SSO_DOMAINS"), tenants),
     issuer,
     providerId: SSO_PROVIDER_ID,
   };
@@ -168,45 +169,82 @@ export function readSsoConfig(env: EnvSource = process.env): SsoConfig | null {
     discoveryUrl: main.discoveryUrl,
     issuer,
     name: readEnv(env, "SSO_NAME") ?? "single sign-on",
-    providers: [main, ...readTenants(readEnv(env, "SSO_TENANTS"), main)],
+    providers: [main, ...tenants],
   };
 }
 
 const DOMAIN =
   /^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$/;
 
-function readDomains(value: string, source: string): string[] {
-  const domains: string[] = [];
+/**
+ * A domain list, or null when any part of it is not a domain. What is
+ * clearly meant is fixed (case, spaces, a leading "@", ";" for ","); what
+ * is not makes the whole list unusable, so a typo never widens who gets in.
+ */
+function parseDomains(value: string): string[] | null {
+  const domains = value
+    .split(/[,;]/)
+    .map((part) => part.trim().toLowerCase().replace(/^@/, ""))
+    .filter(Boolean);
 
-  for (const raw of value.split(",")) {
-    const domain = raw.trim().toLowerCase();
+  return domains.length > 0 && domains.every((domain) => DOMAIN.test(domain))
+    ? [...new Set(domains)]
+    : null;
+}
 
-    if (!domain) {
-      continue;
+/**
+ * The main provider's domains. Any domain only while it is the sole
+ * provider and SSO_DOMAINS is unset, as before there were several. Once
+ * there are tenants, it fails closed: no domain unless SSO_DOMAINS lists it,
+ * and never one a tenant has claimed.
+ */
+function readMainDomains(
+  value: string | undefined,
+  tenants: SsoProvider[],
+): string[] | null {
+  if (!value?.trim()) {
+    if (tenants.length === 0) {
+      return null;
     }
 
-    if (DOMAIN.test(domain)) {
-      domains.push(domain);
-    } else {
-      warnOnce(
-        `${source}: "${domain}" is not an email domain, so it is left out.`,
-      );
-    }
+    warnOnce(
+      "SSO_DOMAINS is not set, so SSO_ISSUER signs nobody in while SSO_TENANTS is set. List its domains in SSO_DOMAINS.",
+    );
+    return [];
   }
 
-  return domains;
+  const domains = parseDomains(value);
+
+  if (!domains) {
+    warnOnce(
+      "SSO_DOMAINS is not a comma-separated list of email domains, so SSO_ISSUER signs nobody in.",
+    );
+    return [];
+  }
+
+  const claimed = new Set(tenants.flatMap((tenant) => tenant.domains ?? []));
+  const own = domains.filter((domain) => !claimed.has(domain));
+
+  if (own.length < domains.length) {
+    warnOnce(
+      "SSO_DOMAINS lists a domain that an SSO_TENANTS entry has too. The tenant keeps it.",
+    );
+  }
+
+  return own;
 }
+
+// An extra tenant is always a Microsoft Entra tenant's v2.0 issuer. A local
+// issuer is allowed too, for the tests' stand-in provider.
+const TENANT_ISSUER =
+  /^(https:\/\/login\.microsoftonline\.com\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\/v2\.0|https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?(\/.*)?)$/i;
 
 /**
  * The extra tenants in SSO_TENANTS. A broken entry is reported once and left
  * out, so one typo cannot turn off sign-in for the other tenants.
  */
-function readTenants(
-  value: string | undefined,
-  main: SsoProvider,
-): SsoProvider[] {
+function readTenants(value: string | undefined): SsoProvider[] {
   const tenants: SsoProvider[] = [];
-  const claimed = new Set(main.domains);
 
   for (const entry of (value ?? "").split(";")) {
     if (!entry.trim()) {
@@ -217,7 +255,7 @@ function readTenants(
     const [rawId = "", rawDomains = "", ...rest] = entry.split("=");
     const id = rawId.trim();
     const issuer = normalizeIssuer(rest.join("=").trim());
-    const domains = readDomains(rawDomains, `SSO_TENANTS "${id}"`);
+    const domains = parseDomains(rawDomains);
     const skip = (why: string) =>
       warnOnce(`SSO_TENANTS: the "${entry.trim()}" entry is left out: ${why}`);
 
@@ -225,15 +263,20 @@ function readTenants(
       skip("its id must be lowercase letters and digits.");
     } else if (tenants.some((tenant) => tenant.providerId === `sso-${id}`)) {
       skip("its id is used twice.");
-    } else if (domains.length === 0) {
-      skip("it needs at least one email domain.");
-    } else if (domains.some((domain) => claimed.has(domain))) {
+    } else if (!domains) {
+      skip("its domains must be a comma-separated list of email domains.");
+    } else if (
+      domains.some((domain) =>
+        tenants.some((tenant) => tenant.domains?.includes(domain)),
+      )
+    ) {
       // Two providers for one domain would make the button's choice a guess.
-      skip("one of its domains belongs to another provider already.");
-    } else if (!issuer) {
-      skip("its issuer must be an https:// URL.");
+      skip("one of its domains belongs to another tenant already.");
+    } else if (!issuer || !TENANT_ISSUER.test(issuer)) {
+      skip(
+        "its issuer must be https://login.microsoftonline.com/<tenant id>/v2.0.",
+      );
     } else {
-      domains.forEach((domain) => claimed.add(domain));
       tenants.push({
         discoveryUrl: `${issuer}/.well-known/openid-configuration`,
         domains,
