@@ -42,11 +42,10 @@ import { escapeHtml } from "../utils/html.ts";
 import { isRunningSetup } from "./setup-context.ts";
 import { signInEvents } from "./sign-in-events.ts";
 import {
-  isSsoEmailVerified,
+  mapSsoProfile,
   mayUsePassword,
   readPasswordSignInPolicy,
   readSsoConfig,
-  SSO_PROVIDER_ID,
 } from "./sso.ts";
 import { recordSystemAuditEvent } from "../services/system-audit.ts";
 
@@ -302,27 +301,26 @@ export function createAppAuth({
     ...(sso
       ? [
           genericOAuth({
-            config: [
-              {
-                clientId: sso.clientId,
-                clientSecret: sso.clientSecret,
-                discoveryUrl: sso.discoveryUrl,
-                // A provider whose discovery cannot vouch for its ID tokens
-                // is left out rather than trusted unchecked.
-                requireIdTokenVerification: true,
-                // An address counts as verified only when the provider
-                // says so: a sign-in with a verified address is tied to the
-                // existing account with that address, so a missing claim
-                // must not count. See isSsoEmailVerified in sso.ts.
-                mapProfileToUser: (profile) => ({
-                  emailVerified: isSsoEmailVerified(profile),
-                }),
-                name: sso.name,
-                pkce: true,
-                providerId: SSO_PROVIDER_ID,
-                scopes: ["openid", "email", "profile"],
-              },
-            ],
+            // One entry per Entra tenant (or the one provider), all with the
+            // same app registration and the same checks.
+            config: sso.providers.map((provider) => ({
+              clientId: sso.clientId,
+              clientSecret: sso.clientSecret,
+              discoveryUrl: provider.discoveryUrl,
+              // A provider whose discovery cannot vouch for its ID tokens
+              // is left out rather than trusted unchecked.
+              requireIdTokenVerification: true,
+              // An address counts as verified only when the provider says
+              // so: a sign-in with a verified address is tied to the
+              // existing account with that address, so a missing claim must
+              // not count. An address outside the provider's domains is
+              // refused. See mapSsoProfile in sso.ts.
+              mapProfileToUser: (profile) => mapSsoProfile(provider, profile),
+              name: sso.name,
+              pkce: true,
+              providerId: provider.providerId,
+              scopes: ["openid", "email", "profile"],
+            })),
           }),
         ]
       : []),

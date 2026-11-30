@@ -231,6 +231,7 @@ async function post(
 async function signInWithSso(
   auth: ReturnType<typeof CreateAppAuth>,
   profile: Profile,
+  providerId = "sso",
 ) {
   const cookies: Cookies = new Map();
   const started = await post(
@@ -239,7 +240,7 @@ async function signInWithSso(
     {
       callbackURL: `${BASE_URL}/dashboard`,
       errorCallbackURL: `${BASE_URL}/login`,
-      provider: "sso",
+      provider: providerId,
     },
     cookies,
   );
@@ -261,7 +262,7 @@ async function signInWithSso(
 
   const callback = await auth.handler(
     new Request(
-      `${BASE_URL}/api/auth/callback/sso?code=${code}&state=${encodeURIComponent(authorizeUrl.searchParams.get("state") ?? "")}`,
+      `${BASE_URL}/api/auth/callback/${providerId}?code=${code}&state=${encodeURIComponent(authorizeUrl.searchParams.get("state") ?? "")}`,
       {
         headers: {
           cookie: cookieHeader(cookies),
@@ -504,6 +505,56 @@ test("an Entra ID sign-in whose tenant owns the address's domain reaches the exi
 
   assert.equal(location.pathname, "/dashboard");
   assert.equal((await sessionUser(auth, cookies))?.id, id);
+});
+
+test("one tenant's users cannot sign in as an address in another tenant's domain", async () => {
+  // Both tenants use the one test provider here; what matters is that each
+  // only signs in its own domains.
+  const auth = await makeAuth({
+    SSO_DOMAINS: "acme.com",
+    SSO_TENANTS: `other=other.com=${issuer}`,
+  });
+  const id = randomUUID();
+
+  await database.query(
+    `insert into "user" (id, name, email, "emailVerified", role) values ($1, 'Pat', 'pat@acme.com', true, 'user')`,
+    [id],
+  );
+
+  for (const [providerId, email] of [
+    ["sso-other", "pat@acme.com"],
+    ["sso", "sam@other.com"],
+  ] as const) {
+    const { cookies, location } = await signInWithSso(
+      auth,
+      {
+        email,
+        name: "Intruder",
+        sub: `intruder-${providerId}`,
+        xms_edov: true,
+      },
+      providerId,
+    );
+
+    assert.equal(location.pathname, "/login");
+    assert.equal(location.searchParams.get("error"), "email_not_found");
+    assert.equal(await sessionUser(auth, cookies), null);
+  }
+
+  const { rows } = await database.query<{ count: string }>(
+    `select count(*)::text as count from account where "providerId" like 'sso%'`,
+  );
+
+  assert.equal(rows[0]?.count, "0");
+
+  const { cookies, location } = await signInWithSso(
+    auth,
+    { email: "Sam@Other.com", name: "Sam", sub: "entra-sam", xms_edov: true },
+    "sso-other",
+  );
+
+  assert.equal(location.pathname, "/dashboard");
+  assert.equal((await sessionUser(auth, cookies))?.email, "sam@other.com");
 });
 
 test("with password sign-in off, only the listed addresses may use a password", async () => {

@@ -148,6 +148,7 @@ function SignupFormCard({
 
         {sso ? (
           <SsoButton
+            email={passwordSignIn ? values.email : undefined}
             onError={onSsoError}
             sso={sso}
             variant={passwordSignIn ? "secondary" : "primary"}

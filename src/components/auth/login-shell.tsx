@@ -426,6 +426,7 @@ function LiveLoginShell({
 
           {sso ? (
             <SsoButton
+              email={showPasswordForm ? values.email : undefined}
               onError={setBannerMessage}
               sso={sso}
               variant={showPasswordForm ? "secondary" : "primary"}

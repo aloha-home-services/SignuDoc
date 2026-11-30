@@ -2,10 +2,17 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import {
+  mapSsoProfile,
   mayUsePassword,
   readPasswordSignInPolicy,
   readSsoConfig,
+  toSsoOption,
 } from "./sso.ts";
+import {
+  pickSsoRoute,
+  ssoNeedsEmail,
+  ssoRouteAllowsEmail,
+} from "./sso-routing.ts";
 
 const sso = {
   SSO_CLIENT_ID: "client",
@@ -61,5 +68,177 @@ test("password sign-in can only be turned off while single sign-on is set up", (
   assert.equal(
     mayUsePassword(readPasswordSignInPolicy(sso), "pat@acme.com"),
     true,
+  );
+});
+
+const tenants = [
+  "koacapital=koacapitalpartners.com=https://login.microsoftonline.com/c463004f-00ef-4773-bc15-fde7bfcd8f06/v2.0",
+  " koahawaii = KoaHawaii.com =https://login.microsoftonline.com/f3c0b294-dfbb-4685-b22c-bb5d26b9ff5b/v2.0/ ",
+  "premier=premhi.com=https://login.microsoftonline.com/61b33341-4853-42ba-b55e-6a859e6181b2/v2.0",
+].join(";");
+
+test("with only SSO_ISSUER set there is one provider, and every address goes to it", () => {
+  const config = readSsoConfig(sso);
+
+  assert.deepEqual(
+    config?.providers.map(({ domains, providerId }) => ({
+      domains,
+      providerId,
+    })),
+    [{ domains: [], providerId: "sso" }],
+  );
+
+  const routes = toSsoOption(config!).routes;
+
+  assert.equal(ssoNeedsEmail(routes), false);
+  assert.deepEqual(pickSsoRoute(routes, ""), { providerId: "sso" });
+  assert.deepEqual(pickSsoRoute(routes, "pat@anything.com"), {
+    providerId: "sso",
+  });
+  assert.equal(ssoRouteAllowsEmail([], "pat@anything.com"), true);
+});
+
+test("SSO_TENANTS adds one provider per tenant, each with its own issuer", () => {
+  const config = readSsoConfig({
+    ...sso,
+    SSO_DOMAINS: "ProBuiltHawaii.com, alohahomeservices.com,",
+    SSO_TENANTS: `${tenants};`,
+  });
+
+  assert.deepEqual(
+    config?.providers.map(({ discoveryUrl, domains, providerId }) => ({
+      discoveryUrl,
+      domains,
+      providerId,
+    })),
+    [
+      {
+        discoveryUrl: "https://acme.okta.com/.well-known/openid-configuration",
+        domains: ["probuilthawaii.com", "alohahomeservices.com"],
+        providerId: "sso",
+      },
+      {
+        discoveryUrl:
+          "https://login.microsoftonline.com/c463004f-00ef-4773-bc15-fde7bfcd8f06/v2.0/.well-known/openid-configuration",
+        domains: ["koacapitalpartners.com"],
+        providerId: "sso-koacapital",
+      },
+      {
+        discoveryUrl:
+          "https://login.microsoftonline.com/f3c0b294-dfbb-4685-b22c-bb5d26b9ff5b/v2.0/.well-known/openid-configuration",
+        domains: ["koahawaii.com"],
+        providerId: "sso-koahawaii",
+      },
+      {
+        discoveryUrl:
+          "https://login.microsoftonline.com/61b33341-4853-42ba-b55e-6a859e6181b2/v2.0/.well-known/openid-configuration",
+        domains: ["premhi.com"],
+        providerId: "sso-premier",
+      },
+    ],
+  );
+});
+
+test("a broken SSO_TENANTS entry is left out, and the rest still work", () => {
+  const config = readSsoConfig({
+    ...sso,
+    SSO_DOMAINS: "acme.com",
+    SSO_TENANTS: [
+      "Bad-Id=bad.com=https://login.microsoftonline.com/x/v2.0",
+      "nodomain==https://login.microsoftonline.com/x/v2.0",
+      "plain=plain.com=http://login.microsoftonline.com/x/v2.0",
+      "noissuer=noissuer.com",
+      "garbage",
+      "taken=acme.com=https://login.microsoftonline.com/x/v2.0",
+      "good=good.com,not a domain=https://login.microsoftonline.com/g/v2.0",
+      "good=again.com=https://login.microsoftonline.com/g/v2.0",
+    ].join(";"),
+  });
+
+  assert.deepEqual(
+    config?.providers.map(({ domains, providerId }) => ({
+      domains,
+      providerId,
+    })),
+    [
+      { domains: ["acme.com"], providerId: "sso" },
+      { domains: ["good.com"], providerId: "sso-good" },
+    ],
+  );
+});
+
+test("the typed address picks the provider", () => {
+  const routes = toSsoOption(
+    readSsoConfig({
+      ...sso,
+      SSO_DOMAINS: "probuilthawaii.com,alohahomeservices.com",
+      SSO_TENANTS: tenants,
+    })!,
+  ).routes;
+
+  assert.equal(ssoNeedsEmail(routes), true);
+  assert.deepEqual(pickSsoRoute(routes, " Pat@PremHI.com "), {
+    providerId: "sso-premier",
+  });
+  assert.deepEqual(pickSsoRoute(routes, "pat@koahawaii.com"), {
+    providerId: "sso-koahawaii",
+  });
+  assert.deepEqual(pickSsoRoute(routes, "pat@alohahomeservices.com"), {
+    providerId: "sso",
+  });
+  assert.deepEqual(pickSsoRoute(routes, ""), { problem: "no_email" });
+  assert.deepEqual(pickSsoRoute(routes, "pat"), { problem: "no_email" });
+  assert.deepEqual(pickSsoRoute(routes, "pat@gmail.com"), {
+    problem: "no_provider",
+  });
+
+  // Without SSO_DOMAINS the main provider takes any other domain, as before.
+  const open = toSsoOption(
+    readSsoConfig({ ...sso, SSO_TENANTS: tenants })!,
+  ).routes;
+
+  assert.deepEqual(pickSsoRoute(open, "pat@gmail.com"), { providerId: "sso" });
+  assert.deepEqual(pickSsoRoute(open, "pat@premhi.com"), {
+    providerId: "sso-premier",
+  });
+  assert.deepEqual(pickSsoRoute(open, ""), { problem: "no_email" });
+});
+
+test("a tenant cannot sign someone in with an address in another tenant's domain", () => {
+  const premier = { domains: ["premhi.com"], providerId: "sso-premier" };
+
+  assert.deepEqual(
+    mapSsoProfile(premier, { email: "pat@koahawaii.com", xms_edov: true }),
+    { email: undefined, emailVerified: false },
+  );
+  assert.deepEqual(
+    mapSsoProfile(premier, {
+      email: "pat@premhi.com.evil.com",
+      xms_edov: true,
+    }),
+    { email: undefined, emailVerified: false },
+  );
+  assert.deepEqual(mapSsoProfile(premier, { xms_edov: true }), {
+    email: undefined,
+    emailVerified: false,
+  });
+  assert.deepEqual(
+    mapSsoProfile(premier, { email: "Pat@PremHI.com", xms_edov: true }),
+    { emailVerified: true },
+  );
+  assert.deepEqual(mapSsoProfile(premier, { email: "pat@premhi.com" }), {
+    emailVerified: false,
+  });
+
+  // A provider with no domain list keeps the old behavior.
+  assert.deepEqual(
+    mapSsoProfile(
+      { domains: [], providerId: "sso" },
+      {
+        email: "pat@anything.com",
+        email_verified: true,
+      },
+    ),
+    { emailVerified: true },
   );
 });

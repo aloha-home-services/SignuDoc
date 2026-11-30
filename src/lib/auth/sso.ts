@@ -1,4 +1,12 @@
 import { readEnv, type EnvSource } from "../utils/env.ts";
+import {
+  SSO_PROVIDER_ID,
+  ssoRouteAllowsEmail,
+  type SsoOption,
+  type SsoRoute,
+} from "./sso-routing.ts";
+
+export { SSO_PROVIDER_ID };
 
 // Single sign-on with the organization's own identity provider, over OpenID
 // Connect: Okta, Microsoft Entra ID, Google Workspace, or any other provider
@@ -14,6 +22,13 @@ import { readEnv, type EnvSource } from "../utils/env.ts";
 // provider decides who gets in, and its own rules (MFA, offboarding) apply.
 // The addresses in PASSWORD_SIGN_IN_ALLOWED_EMAILS keep their password, as a
 // way in for an administrator when the provider is down.
+//
+// Several Microsoft Entra tenants can share one multitenant app registration
+// (one client id and secret). SSO_ISSUER is the main tenant, and SSO_DOMAINS
+// optionally lists its email domains. SSO_TENANTS adds the others, as
+// "id=domain1,domain2=issuer" entries separated by ";". Each extra tenant is
+// its own provider with its own issuer, so ID tokens are still checked
+// against exactly one tenant, and each only signs in its own domains.
 
 /**
  * Whether the identity provider vouches for a profile's email address. Only
@@ -37,18 +52,52 @@ export function isSsoEmailVerified(profile: Record<string, unknown>): boolean {
   );
 }
 
-/** The provider id in Better Auth: its routes end in /oauth2/callback/sso. */
-export const SSO_PROVIDER_ID = "sso";
+/**
+ * What a provider's sign-in says about the user, for Better Auth. An address
+ * outside the provider's domains is dropped, so the sign-in stops with
+ * email_not_found before any account is found, made or linked.
+ */
+export function mapSsoProfile(
+  provider: Pick<SsoProvider, "domains" | "providerId">,
+  profile: Record<string, unknown>,
+): { email?: undefined; emailVerified: boolean } {
+  if (!ssoRouteAllowsEmail(provider.domains, profile.email)) {
+    console.warn(
+      `[auth] Single sign-on through "${provider.providerId}" refused an address outside its domains.`,
+    );
+    return { email: undefined, emailVerified: false };
+  }
+
+  return { emailVerified: isSsoEmailVerified(profile) };
+}
+
+export type SsoProvider = SsoRoute & {
+  /** The provider's discovery document. */
+  discoveryUrl: string;
+  issuer: string;
+};
 
 export type SsoConfig = {
   clientId: string;
   clientSecret: string;
-  /** The provider's discovery document. */
+  /** The main provider's discovery document. */
   discoveryUrl: string;
   issuer: string;
   /** What the button says after "Continue with". */
   name: string;
+  /** The main provider first, then one per SSO_TENANTS entry. */
+  providers: SsoProvider[];
 };
+
+export function toSsoOption(config: SsoConfig): SsoOption {
+  return {
+    name: config.name,
+    routes: config.providers.map(({ domains, providerId }) => ({
+      domains,
+      providerId,
+    })),
+  };
+}
 
 export type PasswordSignInPolicy = {
   /** Lowercased addresses that may still use a password when it is off. */
@@ -106,13 +155,95 @@ export function readSsoConfig(env: EnvSource = process.env): SsoConfig | null {
     return null;
   }
 
+  const main: SsoProvider = {
+    discoveryUrl: `${issuer}/.well-known/openid-configuration`,
+    domains: readDomains(readEnv(env, "SSO_DOMAINS") ?? "", "SSO_DOMAINS"),
+    issuer,
+    providerId: SSO_PROVIDER_ID,
+  };
+
   return {
     clientId,
     clientSecret,
-    discoveryUrl: `${issuer}/.well-known/openid-configuration`,
+    discoveryUrl: main.discoveryUrl,
     issuer,
     name: readEnv(env, "SSO_NAME") ?? "single sign-on",
+    providers: [main, ...readTenants(readEnv(env, "SSO_TENANTS"), main)],
   };
+}
+
+const DOMAIN =
+  /^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$/;
+
+function readDomains(value: string, source: string): string[] {
+  const domains: string[] = [];
+
+  for (const raw of value.split(",")) {
+    const domain = raw.trim().toLowerCase();
+
+    if (!domain) {
+      continue;
+    }
+
+    if (DOMAIN.test(domain)) {
+      domains.push(domain);
+    } else {
+      warnOnce(
+        `${source}: "${domain}" is not an email domain, so it is left out.`,
+      );
+    }
+  }
+
+  return domains;
+}
+
+/**
+ * The extra tenants in SSO_TENANTS. A broken entry is reported once and left
+ * out, so one typo cannot turn off sign-in for the other tenants.
+ */
+function readTenants(
+  value: string | undefined,
+  main: SsoProvider,
+): SsoProvider[] {
+  const tenants: SsoProvider[] = [];
+  const claimed = new Set(main.domains);
+
+  for (const entry of (value ?? "").split(";")) {
+    if (!entry.trim()) {
+      continue;
+    }
+
+    // The issuer is last and is the only part that could hold an "=".
+    const [rawId = "", rawDomains = "", ...rest] = entry.split("=");
+    const id = rawId.trim();
+    const issuer = normalizeIssuer(rest.join("=").trim());
+    const domains = readDomains(rawDomains, `SSO_TENANTS "${id}"`);
+    const skip = (why: string) =>
+      warnOnce(`SSO_TENANTS: the "${entry.trim()}" entry is left out: ${why}`);
+
+    if (!/^[a-z0-9]+$/.test(id)) {
+      skip("its id must be lowercase letters and digits.");
+    } else if (tenants.some((tenant) => tenant.providerId === `sso-${id}`)) {
+      skip("its id is used twice.");
+    } else if (domains.length === 0) {
+      skip("it needs at least one email domain.");
+    } else if (domains.some((domain) => claimed.has(domain))) {
+      // Two providers for one domain would make the button's choice a guess.
+      skip("one of its domains belongs to another provider already.");
+    } else if (!issuer) {
+      skip("its issuer must be an https:// URL.");
+    } else {
+      domains.forEach((domain) => claimed.add(domain));
+      tenants.push({
+        discoveryUrl: `${issuer}/.well-known/openid-configuration`,
+        domains,
+        issuer,
+        providerId: `sso-${id}`,
+      });
+    }
+  }
+
+  return tenants;
 }
 
 /**
